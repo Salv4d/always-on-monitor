@@ -1,12 +1,18 @@
 # always-on-monitor
 
-**Your Linux PC boots while the monitor is on another computer. You switch back, and the screen stays black. This fixes it.**
+[Português (Brasil)](README.pt-BR.md)
+
+**Your Linux PC boots without its monitor. You connect the monitor, and the screen stays black. This fixes it.**
 
 ![Before: black screen after switching the monitor back. After: the login screen is ready.](assets/before-after.gif)
 
-If two computers share one monitor through an HDMI switch, you may know the routine: the PC is on, the screen is black, and you restart it just to log in.
+It can happen when:
 
-It can happen because the PC finds no monitor when it boots, so the login screen never starts properly. `always-on-monitor` saves your monitor's identity and tells Linux that it is always connected. The login screen starts even when the monitor is somewhere else.
+- **the HDMI switch is on another computer** while this one boots;
+- **the cable is unplugged** and you connect it later;
+- **the monitor is off** and you turn it on after the PC. This one depends on the monitor: many still identify themselves while off or in standby.
+
+Without a monitor at boot, the login screen may never start properly, and you restart the PC just to log in. `always-on-monitor` saves your monitor's identity and tells Linux that it is always connected, so the login screen starts anyway.
 
 - **One command to install, one to undo**
 - **Nothing running in the background:** only configuration files, read at boot
@@ -23,7 +29,7 @@ On the computer where this started, the login screen was ready 14 seconds after 
 
 ## Tested on
 
-The approach was tested on Linux Mint 22.3, kernel 7.0, X11, LightDM, an RTX 3060 Ti with NVIDIA driver 620.73.04, and one HDMI monitor. This script generalizes that manual setup; its full install has not been tested on other computers. AMD and Intel GPUs use only the kernel part and are untested.
+The approach was tested on Linux Mint 22.3, kernel 7.0, X11, LightDM, an RTX 3060 Ti with NVIDIA driver 620.73.04, and one HDMI monitor shared through a switch. The monitor-off case was not tested. This script generalizes that manual setup; its full install has not been tested on other computers. AMD and Intel GPUs use only the kernel part and are untested.
 
 ## Install
 
