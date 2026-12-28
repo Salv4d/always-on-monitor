@@ -1,8 +1,20 @@
 # always-on-monitor
 
-Fixes the black screen you get when a Linux computer boots without its monitor and you connect it later. This is common when two computers share one monitor through an HDMI switch.
+**Your Linux PC boots while the monitor is on another computer. You switch back, and the screen stays black. This fixes it.**
 
-It saves the identification data of your monitor (EDID: model and supported resolutions) and makes Linux treat that monitor as connected from boot. The login screen is then ready when you switch back.
+![Before: black screen after switching the monitor back. After: the login screen is ready.](assets/before-after.gif)
+
+If two computers share one monitor through an HDMI switch, you may know the routine: the PC is on, the screen is black, and you restart it just to log in.
+
+It can happen because the PC finds no monitor when it boots, so the login screen never starts properly. `always-on-monitor` saves your monitor's identity and tells Linux that it is always connected. The login screen starts even when the monitor is somewhere else.
+
+- **One command to install, one to undo**
+- **Nothing running in the background:** only configuration files, read at boot
+- **No extra hardware:** no HDMI dummy plug needed
+
+On the computer where this started, the login screen was ready 14 seconds after boot, with the monitor still on the other computer.
+
+[Install it](#install) · [See what it changes](#what-it-changes)
 
 ## Requirements
 
@@ -40,6 +52,10 @@ sudo ./always-on-monitor remove
 Then reboot. If the screen stays black, press `Ctrl+Alt+F3`, log in and run the same command there.
 
 Run `remove` before you change the monitor or the port: the saved data is valid only for that monitor on that port.
+
+## How it works
+
+Every monitor sends the computer a small block of data called EDID, with its model and supported resolutions. This tool saves a copy of it and makes the kernel, and Xorg on NVIDIA, use that copy and treat the output as connected.
 
 ## What it changes
 
