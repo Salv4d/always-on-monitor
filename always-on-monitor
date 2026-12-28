@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Make Linux treat one monitor as always connected, using its own saved EDID.
+set -euo pipefail
+
+# STAGE redirects every file to another directory, for testing without root.
+STAGE="${STAGE:-}"
+SYSFS="${SYSFS:-/sys/class/drm}"
+EDID_NAME="always-on-monitor.bin"
+EDID_FILE="/usr/lib/firmware/edid/$EDID_NAME"
+GRUB_FILE="/etc/default/grub.d/99-always-on-monitor.cfg"
+XORG_FILE="/etc/X11/xorg.conf.d/99-always-on-monitor.conf"
+HOOK_FILE="/etc/initramfs-tools/hooks/always-on-monitor"
+
+die() { echo "error: $*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage:
+  sudo ./always-on-monitor install [--connector NAME] [--x-output NAME]
+  sudo ./always-on-monitor remove
+  ./always-on-monitor status
+
+  --connector  kernel output name, such as HDMI-A-1 or DP-2
+  --x-output   NVIDIA display name, such as HDMI-0 or DFP-0 (NVIDIA only)
+
+Both names are detected when exactly one monitor is connected.
+EOF
+}
+
+require_root() {
+  [ -n "$STAGE" ] || [ "$(id -u)" -eq 0 ] || die "run this command with sudo"
+}
+
+require_tools() {
+  [ -n "$STAGE" ] && return
+  command -v update-grub >/dev/null || die "update-grub not found: only Debian-based systems with GRUB are supported"
+  command -v update-initramfs >/dev/null || die "update-initramfs not found: only initramfs-tools is supported"
+}
+
+connector_dir() {
+  local dirs=("$SYSFS"/card*-"$1")
+  [ -e "${dirs[0]}" ] || die "connector $1 not found in $SYSFS"
+  [ "${#dirs[@]}" -eq 1 ] || die "connector $1 exists on more than one GPU"
+  echo "${dirs[0]}"
+}
+
+detect_connector() {
+  local dir name found=()
+  for dir in "$SYSFS"/card*-*; do
+    [ -f "$dir/status" ] || continue
+    [ "$(cat "$dir/status")" = connected ] || continue
+    name="${dir##*/}"
+    found+=("${name#card*-}")
+  done
+  [ "${#found[@]}" -gt 0 ] || die "no connected monitor found"
+  [ "${#found[@]}" -eq 1 ] || die "several monitors connected (${found[*]}): choose one with --connector"
+  echo "${found[0]}"
+}
+
+is_nvidia() {
+  local card="${1##*/}"
+  [ "$(basename "$(readlink -f "$SYSFS/${card%%-*}/device/driver")")" = nvidia ]
+}
+
+detect_x_output() {
+  local found
+  command -v xrandr >/dev/null || return 0
+  found="$(xrandr --query 2>/dev/null | awk '$2 == "connected" {print $1}')" || return 0
+  [ "$(grep -c . <<<"$found")" -eq 1 ] && echo "$found"
+  return 0
+}
+
+# The first 8 bytes of every EDID are fixed, and its size is a multiple of 128.
+check_edid() {
+  local size header
+  size="$(stat -c %s "$1")"
+  header="$(od -An -tx1 -N8 "$1" | tr -d ' \n')"
+  [ "$size" -ge 128 ] && [ $((size % 128)) -eq 0 ] && [ "$header" = 00ffffffffffff00 ]
+}
+
+rebuild_boot() {
+  [ -n "$STAGE" ] && return
+  update-grub && update-initramfs -u
+}
+
+delete_files() {
+  rm -f "$STAGE$EDID_FILE" "$STAGE$GRUB_FILE" "$STAGE$XORG_FILE" "$STAGE$HOOK_FILE"
+}
+
+rollback() {
+  trap - ERR
+  echo "error: installation failed, undoing the changes" >&2
+  delete_files
+  rebuild_boot || true
+  exit 1
+}
+
+cmd_install() {
+  local connector="" x_output="" dir tmp nvidia=no
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --connector) connector="${2:?missing connector name}"; shift 2 ;;
+      --x-output) x_output="${2:?missing output name}"; shift 2 ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  require_root
+  require_tools
+  [ ! -e "$STAGE$GRUB_FILE" ] || die "already installed: run remove and reboot first"
+  if [ -z "$STAGE" ] && grep -q 'drm.edid_firmware=' /proc/cmdline; then
+    die "another setup already forces an EDID on this computer: undo it and reboot first"
+  fi
+
+  [ -n "$connector" ] || connector="$(detect_connector)"
+  [[ "$connector" =~ ^[A-Za-z0-9-]+$ ]] || die "invalid connector name"
+  dir="$(connector_dir "$connector")"
+  if is_nvidia "$dir"; then
+    nvidia=yes
+    [ -n "$x_output" ] || x_output="$(detect_x_output)"
+    [ -n "$x_output" ] || die "could not detect the NVIDIA display name: pass --x-output (see xrandr)"
+    [[ "$x_output" =~ ^[A-Za-z0-9.-]+$ ]] || die "invalid X output name"
+  fi
+
+  tmp="$(mktemp)"
+  cat "$dir/edid" >"$tmp"
+  check_edid "$tmp" || { rm -f "$tmp"; die "no valid EDID on $connector: is the monitor on and selected?"; }
+
+  trap rollback ERR
+  install -D -m 644 "$tmp" "$STAGE$EDID_FILE"
+  rm -f "$tmp"
+
+  mkdir -p "$STAGE${GRUB_FILE%/*}" "$STAGE${HOOK_FILE%/*}"
+  cat >"$STAGE$GRUB_FILE" <<EOF
+# Written by always-on-monitor.
+GRUB_CMDLINE_LINUX="\$GRUB_CMDLINE_LINUX drm.edid_firmware=$connector:edid/$EDID_NAME video=$connector:e"
+EOF
+  cat >"$STAGE$HOOK_FILE" <<EOF
+#!/bin/sh
+# Written by always-on-monitor: the GPU driver may load before the root disk.
+case "\$1" in prereqs) echo ""; exit 0 ;; esac
+mkdir -p "\$DESTDIR${EDID_FILE%/*}"
+cp "$EDID_FILE" "\$DESTDIR${EDID_FILE%/*}/"
+EOF
+  chmod 755 "$STAGE$HOOK_FILE"
+
+  if [ "$nvidia" = yes ]; then
+    mkdir -p "$STAGE${XORG_FILE%/*}"
+    cat >"$STAGE$XORG_FILE" <<EOF
+# Written by always-on-monitor.
+Section "OutputClass"
+    Identifier "always-on-monitor"
+    MatchDriver "nvidia-drm"
+    Driver "nvidia"
+    Option "ConnectedMonitor" "$x_output"
+    Option "CustomEDID" "$x_output:$EDID_FILE"
+EndSection
+EOF
+  fi
+  rebuild_boot
+  trap - ERR
+  echo "Installed for $connector${x_output:+ ($x_output)}. Reboot to apply."
+}
+
+cmd_remove() {
+  require_root
+  require_tools
+  [ -e "$STAGE$GRUB_FILE" ] || [ -e "$STAGE$EDID_FILE" ] || die "not installed"
+  delete_files
+  rebuild_boot
+  echo "Removed. Reboot to apply."
+}
+
+cmd_status() {
+  if [ -e "$STAGE$GRUB_FILE" ]; then echo "installed: yes"; else echo "installed: no"; fi
+  if grep -q "edid/$EDID_NAME" /proc/cmdline; then echo "active in this boot: yes"; else echo "active in this boot: no"; fi
+}
+
+case "${1:-}" in
+  install) shift; cmd_install "$@" ;;
+  remove) cmd_remove ;;
+  status) cmd_status ;;
+  -h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
